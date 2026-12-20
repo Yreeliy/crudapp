@@ -69,14 +69,28 @@ pipeline {
       steps {
         sh '''
           set -eu
-          docker service update --update-order start-first --image "$REGISTRY/crud-web:$BUILD_NUMBER" labapp_web-server
-          if ! curl -fsS --max-time 10 http://192.168.53.11:8190/ > stable.html ||
-             ! grep -qi '<title>' stable.html ||
-             grep -qiE 'Fatal error|Warning:.*mysqli|Connection refused|Access denied for user' stable.html; then
-            docker service rollback labapp_web-server
-            exit 1
+          image="$REGISTRY/crud-web:$BUILD_NUMBER"
+          current=$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' labapp_web-server)
+          candidate_digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" |
+            awk -v repo="$REGISTRY/crud-web" 'index($0, repo "@") == 1 { split($0, a, "@"); print a[2]; exit }')
+          promoted=false
+          if [ -z "$candidate_digest" ] || [ "${current##*@}" != "$candidate_digest" ]; then
+            docker service update --update-order start-first --image "$image" labapp_web-server
+            promoted=true
           fi
-          docker stack services labapp
+          for attempt in $(seq 1 18); do
+            if curl -fsS --max-time 6 http://192.168.53.11:8190/ > stable.html &&
+               grep -qi '<title>' stable.html &&
+               ! grep -qiE 'Fatal error|Warning:.*mysqli|Connection refused|Access denied for user' stable.html; then
+              docker stack services labapp
+              exit 0
+            fi
+            sleep 5
+          done
+          if [ "$promoted" = true ]; then
+            docker service rollback labapp_web-server
+          fi
+          exit 1
         '''
       }
     }
