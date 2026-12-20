@@ -1,0 +1,20 @@
+version: "3.8"
+services:
+  web-server:
+    image: ${REGISTRY}/crud-web:${BUILD_NUMBER}
+    ports:
+      - "8191:80"
+    deploy:
+      replicas: 1
+    environment:
+      APP_ENV: canary
+      DB_HOST: db
+  db:
+    image: ${REGISTRY}/crud-db:${BUILD_NUMBER}
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: lena
+    deploy:
+      placement:
+        constraints:
+          - node.labels.lab.role == primary
