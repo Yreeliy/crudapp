@@ -65,33 +65,11 @@ pipeline {
         }
       }
     }
-    stage('Promote and verify') {
+    stage('Show the build-only site') {
       steps {
-        sh '''
-          set -eu
-          image="$REGISTRY/crud-web:$BUILD_NUMBER"
-          current=$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' labapp_web-server)
-          candidate_digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" |
-            awk -v repo="$REGISTRY/crud-web" 'index($0, repo "@") == 1 { split($0, a, "@"); print a[2]; exit }')
-          promoted=false
-          if [ -z "$candidate_digest" ] || [ "${current##*@}" != "$candidate_digest" ]; then
-            docker service update --update-order start-first --image "$image" labapp_web-server
-            promoted=true
-          fi
-          for attempt in $(seq 1 18); do
-            if curl -fsS --max-time 6 http://192.168.53.11:8190/ > stable.html &&
-               grep -qi '<title>' stable.html &&
-               ! grep -qiE 'Fatal error|Warning:.*mysqli|Connection refused|Access denied for user' stable.html; then
-              docker stack services labapp
-              exit 0
-            fi
-            sleep 5
-          done
-          if [ "$promoted" = true ]; then
-            docker service rollback labapp_web-server
-          fi
-          exit 1
-        '''
+        sh 'docker stack services labcanary'
+        echo 'Build-only site is ready at http://127.0.0.1:8191/ on the VirtualBox host'
+        sleep time: 60, unit: 'SECONDS'
       }
     }
     stage('Publish tested images to Docker Hub') {
@@ -113,6 +91,27 @@ pipeline {
           '''
         }
       }
+    }
+  }
+  post {
+    cleanup {
+      sh '''
+        set -eu
+        if docker stack ls --format '{{.Name}}' | grep -Fxq labcanary; then
+          docker stack rm labcanary
+        fi
+        for attempt in $(seq 1 30); do
+          remaining=$(docker service ls --quiet --filter 'label=com.docker.stack.namespace=labcanary')
+          if [ -z "$remaining" ] &&
+             ! curl -sS --max-time 2 -o /dev/null http://192.168.53.11:8191/ 2>/dev/null; then
+            echo 'Build-only site and database stopped'
+            exit 0
+          fi
+          sleep 2
+        done
+        echo 'The temporary stack did not stop in time' >&2
+        exit 1
+      '''
     }
   }
 }
